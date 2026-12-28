@@ -13,7 +13,7 @@ A PySide6 desktop chess app where you choose Stockfish's playing strength (Elo) 
 - Automatically searches common Stockfish locations, including Raspberry Pi ARM64 paths.
 - **Game Review:** review each move on a separate chessboard window, with a Stockfish best move and a beginner-friendly Groq explanation.
 - **Groq setup guide:** opens from the app, then takes you through creating and entering a Groq API key.
-- **Best-move practice:** after a complete review, replay against Stockfish while trying to find the engine's best move. Incorrect attempts are rejected with the best move shown.
+- **Best-move practice:** after a complete review, replay against Stockfish while trying to find one of the engine's top choices (moves within 0.35 pawns of the top line). Incorrect attempts are rejected with the top move shown.
 
 ## Requirements
 
