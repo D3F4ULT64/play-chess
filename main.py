@@ -111,6 +111,7 @@ class ChessWindow(QMainWindow):
         self.validation_thread = None
         self.validation_worker = None
         self.review_data = None
+        self.review_signature = None
         self._build_ui()
         self._refresh()
 
@@ -326,6 +327,7 @@ class ChessWindow(QMainWindow):
 
     def _reset_review_data(self):
         self.review_data = None
+        self.review_signature = None
         if hasattr(self, "practice_button"):
             self.practice_button.setEnabled(False)
 
@@ -374,6 +376,10 @@ class ChessWindow(QMainWindow):
         self._launch_game_review()
 
     def _launch_game_review(self):
+        self.review_signature = (
+            self.board.fen(),
+            tuple(move.uci() for move in self.board.move_stack),
+        )
         self.review_window = GameReviewWindow(
             self.board.copy(stack=True), self.groq_api_key, self.engine_path,
             self.depth.value(), self.human_color, self,
@@ -382,6 +388,17 @@ class ChessWindow(QMainWindow):
         self.review_window.show()
 
     def _on_review_ready(self, review_data):
+        current_signature = (
+            self.board.fen(),
+            tuple(move.uci() for move in self.board.move_stack),
+        )
+        if self.review_signature != current_signature:
+            self._reset_review_data()
+            QMessageBox.information(
+                self, "Game changed",
+                "The main game changed while the review was open. Review the current game again before starting best-move practice.",
+            )
+            return
         self.review_data = review_data
         self.practice_button.setEnabled(True)
         self.status.setText("Game review complete. Best-move practice is unlocked!")
