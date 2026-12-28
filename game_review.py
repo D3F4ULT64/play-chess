@@ -538,13 +538,13 @@ class GameReviewWindow(QMainWindow):
         if index != self.current_index:
             return
         if rate_limited:
-            message = (
-                "LIMIT REACHED. COME BACK IN " + (wait or "the reset time shown in your Groq dashboard") +
-                "\n\nThis is a Groq error\n\n" + error
+            wait_text = wait or "the reset time shown in your Groq dashboard"
+            self.explanation.setMarkdown(
+                "# LIMIT REACHED. COME BACK IN " + wait_text +
+                "\n\nThis is a Groq error"
             )
         else:
-            message = "Review failed:\n" + error
-        self.explanation.setPlainText(message)
+            self.explanation.setPlainText("Review failed:\n" + error)
         self.retry_button.setEnabled(True)
         self.previous_button.setEnabled(self.current_index > 0)
         self.next_button.setEnabled(self.current_index < len(self.records) - 1)
