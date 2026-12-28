@@ -14,8 +14,7 @@ from PySide6.QtGui import QFont, QDesktopServices
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
     QWidget, QMainWindow, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QLabel, QPushButton, QLineEdit, QTextBrowser, QMessageBox,
-    QGroupBox, QFormLayout, QProgressBar,
+    QLabel, QPushButton, QLineEdit, QTextBrowser,
 )
 
 GROQ_MODEL = "llama-3.3-70b-versatile"
@@ -401,7 +400,7 @@ class GameReviewWindow(QMainWindow):
         self.resize(930, 690)
         self.api_key = api_key
         self.engine_path = engine_path
-        self.depth = max(1, min(30, int(depth)))
+        self.depth = max(1, min(40, int(depth)))
         self.orientation = orientation
         self.records = []
         self.worker_thread = None
