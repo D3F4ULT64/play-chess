@@ -424,6 +424,8 @@ class GameReviewWindow(QMainWindow):
                 "best_move_san": None,
                 "explanation": None,
                 "error": None,
+                "error_wait": None,
+                "rate_limited": False,
             })
 
         central = QWidget()
@@ -456,7 +458,7 @@ class GameReviewWindow(QMainWindow):
         self.previous_button = QPushButton("← Previous")
         self.previous_button.clicked.connect(self._previous)
         self.retry_button = QPushButton("Retry")
-        self.retry_button.clicked.connect(self._load_current)
+        self.retry_button.clicked.connect(self._retry_current)
         self.next_button = QPushButton("Next →")
         self.next_button.clicked.connect(self._next)
         nav.addWidget(self.previous_button)
@@ -493,7 +495,14 @@ class GameReviewWindow(QMainWindow):
             self._check_all_reviewed()
             return
         if record["error"]:
-            self.explanation.setPlainText(record["error"])
+            if record.get("rate_limited"):
+                wait_text = record.get("error_wait") or "the reset time shown in your Groq dashboard"
+                self.explanation.setMarkdown(
+                    "# LIMIT REACHED. COME BACK IN " + wait_text +
+                    "\n\nThis is a Groq error"
+                )
+            else:
+                self.explanation.setPlainText("Review failed:\n" + record["error"])
             self.retry_button.setEnabled(True)
             return
         self.best_label.setText("Stockfish best move: calculating…")
@@ -525,6 +534,8 @@ class GameReviewWindow(QMainWindow):
         record["best_move_uci"] = best_uci
         record["best_move_san"] = best_san
         record["error"] = None
+        record["error_wait"] = None
+        record["rate_limited"] = False
         if index == self.current_index:
             self.best_label.setText(f"Stockfish best move: {best_san}")
             self.explanation.setPlainText(explanation)
@@ -535,6 +546,8 @@ class GameReviewWindow(QMainWindow):
     def _review_failed(self, index, error, rate_limited, wait):
         record = self.records[index]
         record["error"] = error
+        record["error_wait"] = wait
+        record["rate_limited"] = rate_limited
         if index != self.current_index:
             return
         if rate_limited:
@@ -564,6 +577,13 @@ class GameReviewWindow(QMainWindow):
                 for item in self.records
             ]
             self.review_ready.emit(data)
+
+    def _retry_current(self):
+        record = self.records[self.current_index]
+        record["error"] = None
+        record["error_wait"] = None
+        record["rate_limited"] = False
+        self._load_current()
 
     def _previous(self):
         if self.current_index > 0:
