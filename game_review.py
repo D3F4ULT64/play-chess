@@ -320,7 +320,7 @@ class GroqValidationWorker(QObject):
 
 class ReviewWorker(QObject):
     completed = Signal(int, str, str, str)
-    failed = Signal(int, str, bool)
+    failed = Signal(int, str, bool, str)
 
     def __init__(self, index: int, fen: str, move_san: str, move_uci: str,
                  api_key: str, engine_path: str, depth: int):
@@ -380,7 +380,9 @@ class ReviewWorker(QObject):
                 explanation = f"Stockfish's top move was {best_san}. No explanation text was returned."
             self.completed.emit(self.index, explanation, best_uci, best_san)
         except Exception as exc:
-            self.failed.emit(self.index, str(exc), _is_rate_limit(exc))
+            limited = _is_rate_limit(exc)
+            wait = groq_rate_limit_wait(exc) if limited else ""
+            self.failed.emit(self.index, str(exc), limited, wait)
         finally:
             if engine is not None:
                 try:
@@ -530,22 +532,16 @@ class GameReviewWindow(QMainWindow):
             self.next_button.setEnabled(self.current_index < len(self.records) - 1)
         self._check_all_reviewed()
 
-    def _review_failed(self, index, error, rate_limited):
+    def _review_failed(self, index, error, rate_limited, wait):
         record = self.records[index]
         record["error"] = error
         if index != self.current_index:
             return
         if rate_limited:
-            try:
-                from groq import RateLimitError
-                # The worker emits the raw error string, so show a useful fallback.
-                wait = "the reset time shown in your Groq dashboard"
-                message = (
-                    "LIMIT REACHED. COME BACK IN " + wait +
-                    "\n\nThis is a Groq error\n\n" + error
-                )
-            except Exception:
-                message = "LIMIT REACHED. COME BACK IN the reset time shown in your Groq dashboard\n\nThis is a Groq error\n\n" + error
+            message = (
+                "LIMIT REACHED. COME BACK IN " + (wait or "the reset time shown in your Groq dashboard") +
+                "\n\nThis is a Groq error\n\n" + error
+            )
         else:
             message = "Review failed:\n" + error
         self.explanation.setPlainText(message)
