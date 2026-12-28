@@ -18,6 +18,11 @@ from PySide6.QtWidgets import (
     QGroupBox, QFormLayout,
 )
 
+from game_review import (
+    GroqGuideWindow, GroqKeyWindow, GroqValidationWorker,
+    GameReviewWindow, BestMovePracticeWindow,
+)
+
 APP_NAME = "Play Chess"
 PIECES = {
     chess.WHITE: {chess.KING:"♔", chess.QUEEN:"♕", chess.ROOK:"♖", chess.BISHOP:"♗", chess.KNIGHT:"♘", chess.PAWN:"♙"},
@@ -101,6 +106,11 @@ class ChessWindow(QMainWindow):
         self.worker_thread = None
         self.worker = None
         self.squares = {}
+        self.groq_api_key = None
+        self._pending_groq_key = None
+        self.validation_thread = None
+        self.validation_worker = None
+        self.review_data = None
         self._build_ui()
         self._refresh()
 
@@ -177,6 +187,15 @@ class ChessWindow(QMainWindow):
         self.save.clicked.connect(self._save_pgn)
         side.addWidget(self.save)
 
+        self.review_button = QPushButton("Game review")
+        self.review_button.clicked.connect(self._open_game_review)
+        side.addWidget(self.review_button)
+
+        self.practice_button = QPushButton("Practice best moves")
+        self.practice_button.clicked.connect(self._open_best_move_practice)
+        self.practice_button.setEnabled(False)
+        side.addWidget(self.practice_button)
+
         help_text = QLabel("Click a piece, then a highlighted square.\nChange Elo and depth before starting a new game.")
         help_text.setWordWrap(True)
         help_text.setStyleSheet("color: #9aa4b2; font-size: 11px;")
@@ -205,6 +224,7 @@ class ChessWindow(QMainWindow):
     def _new_game(self):
         if self.busy:
             return
+        self._reset_review_data()
         self.board.reset()
         self.history.clear()
         self.selected = None
@@ -237,6 +257,7 @@ class ChessWindow(QMainWindow):
         self._refresh()
 
     def _play_human(self, move):
+        self._reset_review_data()
         self.history.append(self.board.copy())
         self.last_move = move
         self.board.push(move)
@@ -269,6 +290,7 @@ class ChessWindow(QMainWindow):
 
     def _engine_finished(self, uci, message):
         self.busy = False
+        self._reset_review_data()
         move = chess.Move.from_uci(uci)
         if move in self.board.legal_moves:
             self.history.append(self.board.copy())
@@ -300,6 +322,81 @@ class ChessWindow(QMainWindow):
         outcome = self.board.outcome()
         if outcome:
             self.status.setText("Game over — " + outcome.result() + " · " + outcome.termination.name.replace("_", " ").title())
+
+    def _reset_review_data(self):
+        self.review_data = None
+        if hasattr(self, "practice_button"):
+            self.practice_button.setEnabled(False)
+
+    def _open_game_review(self):
+        if self.busy:
+            QMessageBox.information(self, "Game in progress", "Wait for Stockfish to finish its move before reviewing.")
+            return
+        if not self.board.move_stack:
+            QMessageBox.information(self, "No moves yet", "Play at least one move before opening Game Review.")
+            return
+        if not self.engine_path:
+            QMessageBox.critical(self, "Stockfish not found", "Game Review needs Stockfish. Install it or set STOCKFISH_PATH.")
+            return
+        if self.groq_api_key:
+            self._launch_game_review()
+            return
+        self.guide_window = GroqGuideWindow(self)
+        self.guide_window.done_clicked.connect(self._open_groq_key_window)
+        self.guide_window.show()
+
+    def _open_groq_key_window(self):
+        self.key_window = GroqKeyWindow(self)
+        self.key_window.key_submitted.connect(self._validate_groq_key)
+        self.key_window.show()
+
+    def _validate_groq_key(self, key):
+        self._pending_groq_key = key
+        self.validation_thread = QThread(self)
+        self.validation_worker = GroqValidationWorker(key)
+        self.validation_worker.moveToThread(self.validation_thread)
+        self.validation_thread.started.connect(self.validation_worker.run)
+        self.validation_worker.finished.connect(self._groq_key_validated)
+        self.validation_worker.finished.connect(self.validation_thread.quit)
+        self.validation_thread.finished.connect(self.validation_worker.deleteLater)
+        self.validation_thread.finished.connect(self.validation_thread.deleteLater)
+        self.validation_thread.start()
+
+    def _groq_key_validated(self, valid, message):
+        if not valid:
+            self.key_window.set_status(message)
+            return
+        self.groq_api_key = self._pending_groq_key
+        self._pending_groq_key = None
+        self.key_window.set_status("API key verified. Game Review is unlocked!", success=True)
+        self.key_window.close()
+        self._launch_game_review()
+
+    def _launch_game_review(self):
+        self.review_window = GameReviewWindow(
+            self.board.copy(stack=True), self.groq_api_key, self.engine_path,
+            self.depth.value(), self.human_color, self,
+        )
+        self.review_window.review_ready.connect(self._on_review_ready)
+        self.review_window.show()
+
+    def _on_review_ready(self, review_data):
+        self.review_data = review_data
+        self.practice_button.setEnabled(True)
+        self.status.setText("Game review complete. Best-move practice is unlocked!")
+
+    def _open_best_move_practice(self):
+        if not self.review_data:
+            QMessageBox.information(
+                self, "Review your game first",
+                "Complete a Game Review first. The practice mode uses its Stockfish best moves.",
+            )
+            return
+        self.practice_window = BestMovePracticeWindow(
+            self.engine_path, self.elo.value(), self.depth.value(),
+            self.human_color, self.review_data, self,
+        )
+        self.practice_window.show()
 
     def _save_pgn(self):
         path, _ = QFileDialog.getSaveFileName(self, "Save game", "game.pgn", "PGN files (*.pgn)")
