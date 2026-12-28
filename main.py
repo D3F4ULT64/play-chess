@@ -310,6 +310,7 @@ class ChessWindow(QMainWindow):
     def _undo(self):
         if self.busy or not self.history:
             return
+        self._reset_review_data()
         # Undo a complete turn when possible.
         self.board = self.history.pop()
         if self.history and self.board.turn != self.human_color:
