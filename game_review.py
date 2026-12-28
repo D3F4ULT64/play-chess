@@ -255,7 +255,8 @@ class GroqGuideWindow(QMainWindow):
 
         warning = QLabel(
             "Your API key is kept in memory for this app session only. "
-            "Play Chess does not save it in the repository or write it to a file."
+            "Play Chess does not save it in the repository or write it to a file. "
+            "Move details and board positions are sent to Groq so it can explain the game."
         )
         warning.setWordWrap(True)
         warning.setStyleSheet("color: #b8c4d8; font-size: 11px;")
