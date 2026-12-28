@@ -141,6 +141,33 @@ def _safe_engine_path(path: str | None) -> str | None:
     return None
 
 
+def _select_best_moves(infos, board: chess.Board, tolerance_cp: int = 35):
+    """Return the top engine move plus near-equal alternatives within 0.35 pawns."""
+    if isinstance(infos, dict):
+        infos = [infos]
+    scored = []
+    for info in infos or []:
+        pv = info.get("pv") or []
+        if not pv:
+            continue
+        score_obj = info.get("score")
+        score = None
+        if score_obj is not None:
+            try:
+                score = score_obj.pov(board.turn).score(mate_score=100000)
+            except Exception:
+                score = None
+        scored.append((pv[0], score))
+    if not scored:
+        raise RuntimeError("Stockfish did not return any candidate moves.")
+    top_score = scored[0][1]
+    selected = []
+    for move, score in scored:
+        if top_score is None or score is None or top_score - score <= tolerance_cp:
+            selected.append(move)
+    return selected or [scored[0][0]]
+
+
 class BoardPanel(QWidget):
     square_clicked = Signal(int)
 
@@ -318,7 +345,7 @@ class GroqValidationWorker(QObject):
 
 
 class ReviewWorker(QObject):
-    completed = Signal(int, str, str, str)
+    completed = Signal(int, str, str, str, object)
     failed = Signal(int, str, bool, str)
 
     def __init__(self, index: int, fen: str, move_san: str, move_uci: str,
@@ -338,13 +365,14 @@ class ReviewWorker(QObject):
             board = chess.Board(self.fen)
             engine = chess.engine.SimpleEngine.popen_uci(self.engine_path)
             _engine_config(engine, limited=False)
-            result = engine.play(board, chess.engine.Limit(depth=self.depth))
-            if result.move is None:
-                raise RuntimeError("Stockfish could not find a best move for this position.")
-            best_uci = result.move.uci()
-            best_san = board.san(result.move)
+            infos = engine.analyse(board, chess.engine.Limit(depth=self.depth), multipv=3)
+            best_moves = _select_best_moves(infos, board)
+            best_move = best_moves[0]
+            best_uci = best_move.uci()
+            best_san = board.san(best_move)
+            best_moves_san = [board.san(move) for move in best_moves]
             side = "White" if board.turn == chess.WHITE else "Black"
-            played_is_best = self.move_uci == best_uci
+            played_is_best = self.move_uci in {move.uci() for move in best_moves}
             next_board = board.copy()
             played = chess.Move.from_uci(self.move_uci)
             if played not in next_board.legal_moves:
@@ -356,8 +384,9 @@ class ReviewWorker(QObject):
             prompt = (
                 f"Review this one chess move for a learner. Move number in the full game: {self.index + 1} ply. "
                 f"Side to move: {side}. Played move in SAN: {self.move_san}. "
-                f"Stockfish's strongest move at depth {self.depth}: {best_san}. "
-                f"Was the played move Stockfish's top move? {'Yes' if played_is_best else 'No'}. "
+                f"Stockfish's top move at depth {self.depth}: {best_san}. "
+                f"Near-equal best alternatives (within 0.35 pawns): {', '.join(best_moves_san)}. "
+                f"Was the played move one of these best choices? {'Yes' if played_is_best else 'No'}. "
                 f"Position before the move (FEN): {self.fen}. "
                 f"Position after the move (FEN): {next_board.fen()}. "
                 "Explain the move in 2 to 4 clear, beginner-friendly sentences. "
@@ -377,7 +406,7 @@ class ReviewWorker(QObject):
             explanation = (completion.choices[0].message.content or "").strip()
             if not explanation:
                 explanation = f"Stockfish's top move was {best_san}. No explanation text was returned."
-            self.completed.emit(self.index, explanation, best_uci, best_san)
+            self.completed.emit(self.index, explanation, best_uci, best_san, [move.uci() for move in best_moves])
         except Exception as exc:
             limited = _is_rate_limit(exc)
             wait = groq_rate_limit_wait(exc) if limited else ""
@@ -421,6 +450,7 @@ class GameReviewWindow(QMainWindow):
                 "last_move": move,
                 "best_move_uci": None,
                 "best_move_san": None,
+                "best_moves_uci": None,
                 "explanation": None,
                 "error": None,
                 "error_wait": None,
@@ -527,11 +557,12 @@ class GameReviewWindow(QMainWindow):
         self.worker_thread.finished.connect(self.worker_thread.deleteLater)
         self.worker_thread.start()
 
-    def _review_completed(self, index, explanation, best_uci, best_san):
+    def _review_completed(self, index, explanation, best_uci, best_san, best_moves_uci):
         record = self.records[index]
         record["explanation"] = explanation
         record["best_move_uci"] = best_uci
         record["best_move_san"] = best_san
+        record["best_moves_uci"] = best_moves_uci
         record["error"] = None
         record["error_wait"] = None
         record["rate_limited"] = False
@@ -571,6 +602,7 @@ class GameReviewWindow(QMainWindow):
                     "fen": item["fen"],
                     "best_move_uci": item["best_move_uci"],
                     "best_move_san": item["best_move_san"],
+                    "best_moves_uci": item.get("best_moves_uci") or [item["best_move_uci"]],
                     "move_san": item["move_san"],
                 }
                 for item in self.records
@@ -596,7 +628,7 @@ class GameReviewWindow(QMainWindow):
 
 
 class BestMoveWorker(QObject):
-    finished = Signal(str, str)
+    finished = Signal(str, str, object)
     failed = Signal(str)
 
     def __init__(self, fen: str, engine_path: str, depth: int):
@@ -609,10 +641,12 @@ class BestMoveWorker(QObject):
             board = chess.Board(self.fen)
             engine = chess.engine.SimpleEngine.popen_uci(self.engine_path)
             _engine_config(engine, limited=False)
-            result = engine.play(board, chess.engine.Limit(depth=self.depth))
-            if result.move is None:
-                raise RuntimeError("Stockfish did not return a best move.")
-            self.finished.emit(result.move.uci(), board.san(result.move))
+            infos = engine.analyse(board, chess.engine.Limit(depth=self.depth), multipv=3)
+            best_moves = _select_best_moves(infos, board)
+            best_move = best_moves[0]
+            self.finished.emit(
+                best_move.uci(), board.san(best_move), [move.uci() for move in best_moves]
+            )
         except Exception as exc:
             self.failed.emit(str(exc))
         finally:
@@ -670,6 +704,7 @@ class BestMovePracticeWindow(QMainWindow):
         self.last_move = None
         self.expected_uci = None
         self.expected_san = None
+        self.expected_moves_uci = set()
         self.busy = False
         self.worker_thread = None
         self.worker = None
@@ -725,6 +760,7 @@ class BestMovePracticeWindow(QMainWindow):
         self.last_move = None
         self.expected_uci = None
         self.expected_san = None
+        self.expected_moves_uci = set()
         self._refresh()
         if self.human_color == chess.BLACK:
             self._engine_move()
@@ -745,6 +781,7 @@ class BestMovePracticeWindow(QMainWindow):
         if cached and cached.get("best_move_uci"):
             self.expected_uci = cached["best_move_uci"]
             self.expected_san = cached.get("best_move_san")
+            self.expected_moves_uci = set(cached.get("best_moves_uci") or [self.expected_uci])
             try:
                 self.expected_san = self.board.san(chess.Move.from_uci(self.expected_uci))
             except Exception:
@@ -757,6 +794,7 @@ class BestMovePracticeWindow(QMainWindow):
         self.busy = True
         self.expected_uci = None
         self.expected_san = None
+        self.expected_moves_uci = set()
         self.status.setText("Stockfish is calculating the best move for this position…")
         self.best_label.setText("Best move: calculating…")
         self._refresh()
@@ -772,10 +810,11 @@ class BestMovePracticeWindow(QMainWindow):
         self.worker_thread.finished.connect(self.worker_thread.deleteLater)
         self.worker_thread.start()
 
-    def _best_move_ready(self, uci, san):
+    def _best_move_ready(self, uci, san, allowed_uci):
         self.busy = False
         self.expected_uci = uci
         self.expected_san = san
+        self.expected_moves_uci = set(allowed_uci or [uci])
         self.status.setText("Your turn. Find Stockfish's best move.")
         self.best_label.setText("Best move: hidden — choose a move.")
         self._refresh()
@@ -811,7 +850,7 @@ class BestMovePracticeWindow(QMainWindow):
         if not self.expected_uci:
             self.status.setText("Wait for Stockfish to finish calculating.")
             return
-        if move.uci() != self.expected_uci:
+        if move.uci() not in self.expected_moves_uci:
             best = self.expected_san or self.board.san(chess.Move.from_uci(self.expected_uci))
             self.status.setText(f"Try again! Best move from game review: {best}.")
             self.best_label.setText(f"Best move from game review: {best}")
