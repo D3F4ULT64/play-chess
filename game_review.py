@@ -686,7 +686,7 @@ class PracticeEngineWorker(QObject):
 
 
 class BestMovePracticeWindow(QMainWindow):
-    """Play Stockfish while requiring the reviewed top move on each human turn."""
+    """Play Stockfish while requiring a move from the reviewed best-move set."""
 
     def __init__(self, engine_path: str, elo: int, depth: int, human_color=chess.WHITE,
                  review_data=None, parent=None):
@@ -721,7 +721,7 @@ class BestMovePracticeWindow(QMainWindow):
         title = QLabel("BEST-MOVE PRACTICE")
         title.setStyleSheet("font-size: 23px; font-weight: 800;")
         side.addWidget(title)
-        intro = QLabel("Play against Stockfish. Your move must match Stockfish's best move for the position.")
+        intro = QLabel("Play against Stockfish. Your move must be one of Stockfish's best choices for the position.")
         intro.setWordWrap(True)
         intro.setStyleSheet("color: #aebbd0;")
         side.addWidget(intro)
